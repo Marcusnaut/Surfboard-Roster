@@ -267,6 +267,21 @@ table.list tr.tagged td:first-child { box-shadow: inset 5px 0 0 var(--tagc); }
 .tagpick span { min-height: 40px; display: inline-flex; align-items: center; padding: 0 14px; border-radius: 999px; border: 2px solid var(--tagc); color: var(--ink); font-weight: 600; font-size: 15px; background: var(--surface); }
 .tagpick input:checked + span { background: var(--tagc); color: #fff; }
 .tagpick input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tagnew { min-height: 40px; padding: 0 14px; border-radius: 999px; border: 2px dashed var(--line); background: none; color: var(--accent); font: inherit; font-size: 15px; font-weight: 600; }
+.newtag { margin-top: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.newtag .nt-l { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+.newtag input[type=text] { font: inherit; font-size: 16px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); }
+.swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.sw { width: 40px !important; height: 40px !important; min-width: 40px !important; min-height: 40px !important; max-width: 40px; flex: none; box-sizing: border-box; border-radius: 50%; border: 3px solid var(--surface); background: var(--tagc); box-shadow: 0 0 0 1px var(--line); padding: 0; position: relative; }
+.sw[aria-pressed="true"], .sw.custom.on { box-shadow: 0 0 0 3px var(--ink); }
+.sw.custom { background: conic-gradient(#e8843f, #e8c547, #3fb36b, #1f9d8f, #2f7fe0, #8e5bd6, #d64541, #e8843f); display: inline-flex; align-items: center; justify-content: center; overflow: hidden; cursor: pointer; }
+.sw.custom.on { background: var(--tagc); }
+.sw.custom span { color: #fff; font-weight: 700; font-size: 18px; text-shadow: 0 1px 2px rgba(0,0,0,.5); pointer-events: none; }
+.sw.custom input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.nt-prev { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+.nt-act { display: flex; gap: 8px; }
+.nt-act button { min-height: 40px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: inherit; }
+.nt-act button.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
 .tagrow { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 .tagrow:last-child { border-bottom: 0; }
 .tagrow input[type=color] { width: 44px; height: 40px; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: none; flex: none; }
@@ -678,9 +693,9 @@ svg.chart .warrow { fill: #5b7fa6; }
 <script>
 'use strict';
 const APP_ID = 'surfboard-tracker';
-const BUILD = 'Build 21.1 (sort boards and fins by tag)';
+const BUILD = 'Build 21.2 (make your own tags with any color)';
 /* Shown with the "new version" notice and under How to use. Keep it on one line of valid JSON: the running app reads it from the new file. */
-const WHATS_NEW = {"summary": "This update lets you sort boards and fins by tag; Build 21 added tags like \"To sell\" that color tiles and table rows, and since Build 19 each spot's rating is yours to set up.", "notes": ["This update (21.1): Sort: Tag groups boards and fins by their first tag, in the order of your tag list, with untagged items last.", "This update: tag boards and fins on their edit pages (To sell, Needs repair, Loaner, Keeper to start).", "This update: an item's first tag colors its tile and table row, and the tags show as colored chips; filter Boards and Fins by tag.", "This update: add, rename, recolor, reorder and delete tags in Settings → Tags.", "Last major upgrade (Build 19): automatic ratings are gone. A spot is rated only after you add a rating on its page (Your ratings, near the top).", "Each rating can read this spot's forecast and any number of buoys, each with its own swell windows, height range and period, plus optional wind and tide, with your own weights and alerts for good hours coming up."]};
+const WHATS_NEW = {"summary": "This update lets you make your own tags, with any color, right from a board or fin's edit page; Build 21 added tags that color tiles and table rows, and since Build 19 each spot's rating is yours to set up.", "notes": ["This update (21.2): + New tag on board and fin edit pages: name it, pick a color (eight quick colors or any color) and it's switched on for that item.", "This update: Add a tag in Settings → Tags uses the same name-and-color panel; tap a tag's color square there to change it.", "This update (21.1): Sort: Tag groups boards and fins by their first tag, in the order of your tag list, with untagged items last.", "This update: tag boards and fins on their edit pages (To sell, Needs repair, Loaner, Keeper to start).", "This update: an item's first tag colors its tile and table row, and the tags show as colored chips; filter Boards and Fins by tag.", "This update: add, rename, recolor, reorder and delete tags in Settings → Tags.", "Last major upgrade (Build 19): automatic ratings are gone. A spot is rated only after you add a rating on its page (Your ratings, near the top).", "Each rating can read this spot's forecast and any number of buoys, each with its own swell windows, height range and period, plus optional wind and tide, with your own weights and alerts for good hours coming up."]};
 const SCHEMA = 2;
 const DB_NAME = 'surfboard-tracker';
 const STORES = ['options', 'boards', 'sessions', 'spots', 'photos', 'meta', 'fins', 'finLinks'];
@@ -3987,9 +4002,69 @@ const tagChips = x => itemTags(x).map(t => `<span class="tchip" style="--tagc:${
 function tagPickerHTML(x) {
   const on = new Set((x && x.tags) || []);
   return `<h2 class="sec">Tags</h2>
-    <div class="chipsel tagsel">${tagList().map(t => `<label class="tagpick" style="--tagc:${t.color}"><input type="checkbox" name="tags" value="${esc(t.id)}" ${on.has(t.id) ? 'checked' : ''}><span>${esc(t.name)}</span></label>`).join('')}</div>
-    <p class="note">The first tag colors the tile and table row. <a href="#/settings/tags">Edit tags</a></p>`;
+    <div class="chipsel tagsel">${tagList().map(t => tagPickChip(t, on.has(t.id))).join('')}<button type="button" class="tagnew" data-newtag>+ New tag</button></div>
+    ${newTagPanelHTML()}
+    <p class="note">The first tag colors the tile and table row. <a href="#/settings/tags">Edit, recolor or reorder tags</a></p>`;
 }
+const tagPickChip = (t, on) => `<label class="tagpick" style="--tagc:${t.color}"><input type="checkbox" name="tags" value="${esc(t.id)}" ${on ? 'checked' : ''}><span>${esc(t.name)}</span></label>`;
+/* Make your own tag: a name and a color (eight quick picks or any color). Used on board and fin forms (the new tag
+   is added to the list and switched on for the item, without losing the form's other changes) and in Settings → Tags. */
+function newTagPanelHTML() {
+  return `<div class="newtag" hidden>
+    <label class="nt-l">Tag name<input type="text" maxlength="30" autocomplete="off" enterkeyhint="done" placeholder="e.g. For sale, Travel board" data-nt="name"></label>
+    <div class="nt-l">Color</div>
+    <div class="swatches">${TAG_COLORS.map(c => `<button type="button" class="sw" data-ntc="${c}" style="--tagc:${c}" aria-label="Color ${c}" aria-pressed="false"></button>`).join('')}
+      <label class="sw custom" title="Any color"><input type="color" data-nt="custom" value="#7a8a91" aria-label="Pick any color"><span aria-hidden="true">+</span></label></div>
+    <div class="nt-prev">Looks like <span class="tchip" data-nt="prev">New tag</span></div>
+    <p class="err" data-nt="err"></p>
+    <div class="nt-act"><button type="button" class="primary" data-nt="add">Add tag</button><button type="button" data-nt="cancel">Cancel</button></div>
+  </div>`;
+}
+function openNewTag(panel) {
+  const used = new Set(tagList().map(t => t.color.toLowerCase()));
+  panel.hidden = false;
+  panel.querySelector('[data-nt="name"]').value = '';
+  panel.querySelector('[data-nt="err"]').textContent = '';
+  setNewTagColor(panel, TAG_COLORS.find(c => !used.has(c)) || TAG_COLORS[0]);
+  panel.querySelector('[data-nt="prev"]').textContent = 'New tag';
+  setTimeout(() => panel.querySelector('[data-nt="name"]').focus(), 30);
+}
+function setNewTagColor(panel, c) {
+  panel.dataset.color = c;
+  panel.querySelectorAll('[data-ntc]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.ntc.toLowerCase() === c.toLowerCase())));
+  const custom = panel.querySelector('.sw.custom');
+  custom.classList.toggle('on', !TAG_COLORS.includes(c)); custom.style.setProperty('--tagc', c);
+  panel.querySelector('[data-nt="prev"]').style.setProperty('--tagc', c);
+}
+async function addNewTag(panel) {
+  const name = panel.querySelector('[data-nt="name"]').value.trim(), err = panel.querySelector('[data-nt="err"]');
+  if (!name) { err.textContent = 'Give the tag a name.'; return; }
+  if (tagList().some(t => t.name.toLowerCase() === name.toLowerCase())) { err.textContent = 'There is already a tag with that name.'; return; }
+  const tag = { id: 'tag:' + newId(), name, color: panel.dataset.color || TAG_COLORS[0] };
+  await saveTags([...tagList(), tag]);
+  panel.hidden = true;
+  const sel = panel.previousElementSibling;
+  if (sel && sel.classList.contains('tagsel')) { sel.querySelector('[data-newtag]').insertAdjacentHTML('beforebegin', tagPickChip(tag, true)); toast(`Tag "${name}" added and switched on`); }
+  else { toast(`Tag "${name}" added`); route(); }
+}
+document.addEventListener('click', e => {
+  const nb = e.target.closest('[data-newtag]');
+  if (nb) { e.preventDefault(); const panel = nb.closest('.tagsel') ? nb.closest('.tagsel').nextElementSibling : document.querySelector('#tagPage .newtag'); if (panel) openNewTag(panel); return; }
+  const panel = e.target.closest('.newtag'); if (!panel) return;
+  const sw = e.target.closest('[data-ntc]');
+  if (sw) { e.preventDefault(); setNewTagColor(panel, sw.dataset.ntc); return; }
+  const act = e.target.closest('[data-nt="add"], [data-nt="cancel"]');
+  if (act) { e.preventDefault(); if (act.dataset.nt === 'cancel') panel.hidden = true; else addNewTag(panel); }
+});
+document.addEventListener('input', e => {
+  const panel = e.target.closest && e.target.closest('.newtag'); if (!panel) return;
+  if (e.target.dataset.nt === 'custom') setNewTagColor(panel, e.target.value);
+  if (e.target.dataset.nt === 'name') { panel.querySelector('[data-nt="prev"]').textContent = e.target.value.trim() || 'New tag'; panel.querySelector('[data-nt="err"]').textContent = ''; }
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || !e.target.matches || !e.target.matches('.newtag [data-nt="name"]')) return;
+  e.preventDefault(); addNewTag(e.target.closest('.newtag'));
+});
 /* Ids picked in a form, in tag-list order (unknown ids dropped). */
 const readTags = fd => { const got = new Set(fd.getAll('tags')); return tagList().filter(t => got.has(t.id)).map(t => t.id); };
 function tagFilterHTML(pref) {
@@ -4002,13 +4077,15 @@ function viewTags() {
   setTop('Tags', '#/settings');
   const count = id => S.boards.filter(b => (b.tags || []).includes(id)).length + S.fins.filter(f => (f.tags || []).includes(id)).length;
   setMain(`<div id="tagPage"><p class="note">Tag boards and fins on their edit pages. The first tag an item has (in this order) colors its tile and table row.</p>
+    <p class="note">Tap a color square to change a tag's color.</p>
     <div class="card" id="tagRows">${tagList().map((t, i, a) => `<div class="tagrow" data-id="${esc(t.id)}">
         <input type="color" value="${esc(t.color)}" data-tag="color" aria-label="Color for ${esc(t.name)}">
         <input type="text" value="${esc(t.name)}" maxlength="30" data-tag="name" aria-label="Tag name">
         <span class="sub">${count(t.id) || ''}</span>
         <button type="button" data-tag="up" aria-label="Move up" ${i ? '' : 'disabled'}>&uarr;</button>
         <button type="button" data-tag="del" aria-label="Delete ${esc(t.name)}">&times;</button></div>`).join('') || '<div class="stack sub">No tags.</div>'}</div>
-    <div class="actions-row"><button type="button" class="primary" data-tag="add">Add a tag</button></div></div>`);
+    <div class="actions-row"><button type="button" class="primary" data-newtag>Add a tag</button></div>
+    ${newTagPanelHTML()}</div>`);
   const box = $('#tagRows');
   const cur = () => tagList().map(t => ({ ...t }));
   box.addEventListener('change', async e => {
@@ -4025,13 +4102,6 @@ function viewTags() {
   $('#tagPage').addEventListener('click', async e => {
     const b = e.target.closest('button[data-tag]'); if (!b) return;
     const list = cur();
-    if (b.dataset.tag === 'add') {
-      let n = 'New tag', k = 2; while (list.some(x => x.name === n)) n = `New tag ${k++}`;
-      list.push({ id: 'tag:' + newId(), name: n, color: TAG_COLORS[list.length % TAG_COLORS.length] });
-      await saveTags(list); route();
-      setTimeout(() => { const i = [...document.querySelectorAll('#tagRows [data-tag=name]')].pop(); if (i) { i.focus(); i.select(); } }, 50);
-      return;
-    }
     const id = b.closest('.tagrow').dataset.id, i = list.findIndex(x => x.id === id);
     if (b.dataset.tag === 'up' && i > 0) { [list[i - 1], list[i]] = [list[i], list[i - 1]]; await saveTags(list); route(); }
     if (b.dataset.tag === 'del') {
@@ -5555,7 +5625,8 @@ function viewHelp() {
       <li>Tag boards and fins on their edit pages, for example <strong>To sell</strong>, Needs repair, Loaner or Keeper. Tap a tag to turn it on or off; an item can have several.</li>
       <li>An item's first tag (in the order of your tag list) tints its tile and table row and edges it in that color; all its tags show as colored chips on the tile, row and detail page.</li>
       <li>Filter the Boards or Fins page by tag with the <strong>All tags</strong> menu (it appears once something is tagged), or choose <strong>Sort: Tag</strong> to group items by their first tag, in the order of your tag list, with untagged items last.</li>
-      <li>Settings → <strong>Tags</strong>: add a tag, rename it, pick its color, move it up (which decides the color when an item has several), or delete it (it comes off every board and fin).</li></ul>`)}
+      <li>Make your own tags: tap <strong>+ New tag</strong> on a board or fin edit page (or <strong>Add a tag</strong> in Settings → Tags), type a name and pick a color from the swatches, or tap the rainbow swatch for any color. A tag made on an edit page is switched on for that item right away.</li>
+      <li>Settings → <strong>Tags</strong>: rename a tag, tap its color square to change the color, move it up (which decides the color when an item has several), or delete it (it comes off every board and fin).</li></ul>`)}
     ${sec('Logging and editing sessions', `<ul>
       <li>Log a session from the Sessions page or a board's page: board, spot, date, start time, length, wave size, wave description, fins used, a fun rating (1–5 stars) and notes.</li>
       <li>Pick the spot from the list or tap <strong>Map</strong> to choose it on a map. Tap an empty place on that map to add a new spot.</li>
