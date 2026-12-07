@@ -678,9 +678,9 @@ svg.chart .warrow { fill: #5b7fa6; }
 <script>
 'use strict';
 const APP_ID = 'surfboard-tracker';
-const BUILD = 'Build 21 (tags for boards and fins)';
+const BUILD = 'Build 21.1 (sort boards and fins by tag)';
 /* Shown with the "new version" notice and under How to use. Keep it on one line of valid JSON: the running app reads it from the new file. */
-const WHATS_NEW = {"summary": "This update adds tags for boards and fins, like \"To sell\", that color their tiles and table rows; since Build 19 each spot's rating is yours to set up, from forecasts, buoys, wind and tide.", "notes": ["This update: tag boards and fins on their edit pages (To sell, Needs repair, Loaner, Keeper to start).", "This update: an item's first tag colors its tile and table row, and the tags show as colored chips; filter Boards and Fins by tag.", "This update: add, rename, recolor, reorder and delete tags in Settings → Tags.", "Last major upgrade (Build 19): automatic ratings are gone. A spot is rated only after you add a rating on its page (Your ratings, near the top).", "Each rating can read this spot's forecast and any number of buoys, each with its own swell windows, height range and period, plus optional wind and tide, with your own weights and alerts for good hours coming up."]};
+const WHATS_NEW = {"summary": "This update lets you sort boards and fins by tag; Build 21 added tags like \"To sell\" that color tiles and table rows, and since Build 19 each spot's rating is yours to set up.", "notes": ["This update (21.1): Sort: Tag groups boards and fins by their first tag, in the order of your tag list, with untagged items last.", "This update: tag boards and fins on their edit pages (To sell, Needs repair, Loaner, Keeper to start).", "This update: an item's first tag colors its tile and table row, and the tags show as colored chips; filter Boards and Fins by tag.", "This update: add, rename, recolor, reorder and delete tags in Settings → Tags.", "Last major upgrade (Build 19): automatic ratings are gone. A spot is rated only after you add a rating on its page (Your ratings, near the top).", "Each rating can read this spot's forecast and any number of buoys, each with its own swell windows, height range and period, plus optional wind and tide, with your own weights and alerts for good hours coming up."]};
 const SCHEMA = 2;
 const DB_NAME = 'surfboard-tracker';
 const STORES = ['options', 'boards', 'sessions', 'spots', 'photos', 'meta', 'fins', 'finLinks'];
@@ -3980,6 +3980,8 @@ const tagById = id => tagList().find(t => t.id === id);
 const itemTags = x => { const ids = new Set((x && x.tags) || []); return tagList().filter(t => ids.has(t.id)); };
 /* Inline style that colors a tile or row by its first tag. */
 const tagStyle = x => { const t = itemTags(x)[0]; return t ? ` style="--tagc:${t.color}"` : ''; };
+/* Sort position: the item's first tag's place in the tag list; untagged items go last. */
+const tagRank = x => { const t = itemTags(x)[0]; return t ? tagList().indexOf(t) : 1e6; };
 const tagClass = x => itemTags(x).length ? ' tagged' : '';
 const tagChips = x => itemTags(x).map(t => `<span class="tchip" style="--tagc:${t.color}">${esc(t.name)}</span>`).join('');
 function tagPickerHTML(x) {
@@ -4061,7 +4063,8 @@ function filteredBoards() {
     sessions: (a, b) => st.get(b.id).count - st.get(a.id).count,
     recent: (a, b) => (st.get(b.id).last || '').localeCompare(st.get(a.id).last || ''),
     fun: (a, b) => (st.get(b.id).avgFun ?? -1) - (st.get(a.id).avgFun ?? -1),
-    added: (a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')
+    added: (a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''),
+    tag: (a, b) => tagRank(a) - tagRank(b) || boardName(a).localeCompare(boardName(b))
   }[prefs.boardSort] || (() => 0);
   return { list: list.sort(by), st };
 }
@@ -4163,7 +4166,7 @@ function viewBoards() {
   const controls = `
     <div class="filters">
       <select data-pref="boardSort" aria-label="Sort" ${v === 'stats' ? 'hidden' : ''}>
-        ${[['model', 'Sort: Model'], ['shaper', 'Sort: Shaper'], ['length', 'Sort: Length'], ['sessions', 'Sort: Most surfed'], ['recent', 'Sort: Recently surfed'], ['fun', 'Sort: Most fun'], ['added', 'Sort: Newest added']].map(([k, l]) => `<option value="${k}" ${prefs.boardSort === k ? 'selected' : ''}>${l}</option>`).join('')}
+        ${[['model', 'Sort: Model'], ['shaper', 'Sort: Shaper'], ['length', 'Sort: Length'], ['sessions', 'Sort: Most surfed'], ['recent', 'Sort: Recently surfed'], ['fun', 'Sort: Most fun'], ['added', 'Sort: Newest added'], ['tag', 'Sort: Tag']].map(([k, l]) => `<option value="${k}" ${prefs.boardSort === k ? 'selected' : ''}>${l}</option>`).join('')}
       </select>
       ${listOn('type') ? '' : '<!--'}<select data-pref="filterType" aria-label="Filter by type">
         <option value="">All types</option>${usedTypes.map(o => `<option value="${esc(o.id)}" ${prefs.filterType === o.id ? 'selected' : ''}>${esc(o.value)}</option>`).join('')}
@@ -4488,7 +4491,8 @@ function filteredFins() {
     brand: (a, b) => (optLabel(a.finBrand) || '~').localeCompare(optLabel(b.finBrand) || '~') || finName(a).localeCompare(finName(b)),
     boards: (a, b) => boardsForFin(b.id).length - boardsForFin(a.id).length,
     sessions: (a, b) => st.get(b.id).count - st.get(a.id).count,
-    fun: (a, b) => (st.get(b.id).avgFun ?? -1) - (st.get(a.id).avgFun ?? -1)
+    fun: (a, b) => (st.get(b.id).avgFun ?? -1) - (st.get(a.id).avgFun ?? -1),
+    tag: (a, b) => tagRank(a) - tagRank(b) || finName(a).localeCompare(finName(b))
   }[prefs.finSort] || (() => 0);
   return { list: list.sort(by), st };
 }
@@ -4507,7 +4511,7 @@ function viewFins() {
   const usedSetups = optionsFor('finSetup').filter(o => S.fins.some(f => f.finSetup === o.id));
   const controls = `
     <div class="filters">
-      <select data-pref="finSort" aria-label="Sort" ${v === 'stats' ? 'hidden' : ''}>${[['name', 'Sort: Name'], ['brand', 'Sort: Brand'], ['boards', 'Sort: Most boards'], ['sessions', 'Sort: Most ridden'], ['fun', 'Sort: Most fun']].map(([k, l]) => `<option value="${k}" ${prefs.finSort === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <select data-pref="finSort" aria-label="Sort" ${v === 'stats' ? 'hidden' : ''}>${[['name', 'Sort: Name'], ['brand', 'Sort: Brand'], ['boards', 'Sort: Most boards'], ['sessions', 'Sort: Most ridden'], ['fun', 'Sort: Most fun'], ['tag', 'Sort: Tag']].map(([k, l]) => `<option value="${k}" ${prefs.finSort === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
       ${listOn('finSetup') ? `<select data-pref="filterFinSetup" aria-label="Filter by configuration"><option value="">All configurations</option>${usedSetups.map(o => `<option value="${esc(o.id)}" ${prefs.filterFinSetup === o.id ? 'selected' : ''}>${esc(o.value)}</option>`).join('')}</select>` : '<span></span>'}
       ${tagFilterHTML('filterFinTag')}
       <label class="check"><input type="checkbox" data-pref="showRetiredFins" ${prefs.showRetiredFins ? 'checked' : ''}> Show retired</label>
@@ -5550,7 +5554,7 @@ function viewHelp() {
     ${sec('Tags', `<ul>
       <li>Tag boards and fins on their edit pages, for example <strong>To sell</strong>, Needs repair, Loaner or Keeper. Tap a tag to turn it on or off; an item can have several.</li>
       <li>An item's first tag (in the order of your tag list) tints its tile and table row and edges it in that color; all its tags show as colored chips on the tile, row and detail page.</li>
-      <li>Filter the Boards or Fins page by tag with the <strong>All tags</strong> menu (it appears once something is tagged).</li>
+      <li>Filter the Boards or Fins page by tag with the <strong>All tags</strong> menu (it appears once something is tagged), or choose <strong>Sort: Tag</strong> to group items by their first tag, in the order of your tag list, with untagged items last.</li>
       <li>Settings → <strong>Tags</strong>: add a tag, rename it, pick its color, move it up (which decides the color when an item has several), or delete it (it comes off every board and fin).</li></ul>`)}
     ${sec('Logging and editing sessions', `<ul>
       <li>Log a session from the Sessions page or a board's page: board, spot, date, start time, length, wave size, wave description, fins used, a fun rating (1–5 stars) and notes.</li>
