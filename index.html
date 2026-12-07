@@ -254,6 +254,25 @@ table.list .num { text-align: right; white-space: nowrap; }
 table.list .nowrap { white-space: nowrap; }
 table.list a { color: inherit; text-decoration: none; display: block; }
 .retired { opacity: .55; }
+/* Tags: an item's first tag tints its tile or table row and edges it in the tag color. */
+.tile.tagged { background: color-mix(in srgb, var(--tagc) 16%, var(--surface)); border: 2px solid var(--tagc); }
+table.list tr.tagged td { background: color-mix(in srgb, var(--tagc) 13%, transparent); }
+table.list tr.tagged td:first-child { box-shadow: inset 5px 0 0 var(--tagc); }
+.tchips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.tchips.over { position: absolute; left: 6px; top: 6px; right: 6px; margin: 0; }
+.tchip { display: inline-block; background: var(--tagc); color: #fff; font-size: 11px; font-weight: 600; line-height: 1.2; border-radius: 999px; padding: 3px 8px; white-space: nowrap; text-shadow: 0 1px 1px rgba(0,0,0,.25); }
+.tagsel { display: flex; flex-wrap: wrap; gap: 8px; }
+.tagpick { display: inline-flex; }
+.tagpick input { position: absolute; opacity: 0; pointer-events: none; }
+.tagpick span { min-height: 40px; display: inline-flex; align-items: center; padding: 0 14px; border-radius: 999px; border: 2px solid var(--tagc); color: var(--ink); font-weight: 600; font-size: 15px; background: var(--surface); }
+.tagpick input:checked + span { background: var(--tagc); color: #fff; }
+.tagpick input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tagrow { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.tagrow:last-child { border-bottom: 0; }
+.tagrow input[type=color] { width: 44px; height: 40px; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: none; flex: none; }
+.tagrow input[type=text] { flex: 1; min-width: 0; font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); }
+.tagrow button { min-width: 40px; min-height: 40px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 18px; }
+.tagrow button:disabled { opacity: .35; }
 
 /* tiles */
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
@@ -659,9 +678,9 @@ svg.chart .warrow { fill: #5b7fa6; }
 <script>
 'use strict';
 const APP_ID = 'surfboard-tracker';
-const BUILD = 'Build 20 (main spots only, add spots on the map, no swell pulse, hazard follows the map time)';
+const BUILD = 'Build 21 (tags for boards and fins)';
 /* Shown with the "new version" notice and under How to use. Keep it on one line of valid JSON: the running app reads it from the new file. */
-const WHATS_NEW = {"summary": "This update trims the built-in spots to the main breaks and lets you add your own spots right on the map; since Build 19 every spot's rating is yours to set up, from forecasts, buoys, wind and tide.", "notes": ["This update: only the main built-in spots remain (151). Spots you surfed, starred, rated or edited stay.", "This update: add a spot from the map with the new pin button (top left) or a long press on the map.", "This update: the All / Primary / My spots menu is gone from the map; every spot that isn't hidden shows. Hide spots from their page.", "This update: the swell pulse spot style is gone.", "This update: surf rating and shore hazard colors on the map follow the map time, including storms, and get their own 2-hourly stepper when nothing else sets the time.", "Last major upgrade (Build 19): automatic ratings are gone. A spot is rated only after you add a rating on its page (Your ratings, near the top).", "Each rating can read this spot's forecast and any number of buoys, each with its own swell windows, height range and period, plus optional wind and tide.", "Set your own weights, duplicate a rating to tweak it (for example for longboarding), and turn on alerts to see good hours coming up on the Spots tab."]};
+const WHATS_NEW = {"summary": "This update adds tags for boards and fins, like \"To sell\", that color their tiles and table rows; since Build 19 each spot's rating is yours to set up, from forecasts, buoys, wind and tide.", "notes": ["This update: tag boards and fins on their edit pages (To sell, Needs repair, Loaner, Keeper to start).", "This update: an item's first tag colors its tile and table row, and the tags show as colored chips; filter Boards and Fins by tag.", "This update: add, rename, recolor, reorder and delete tags in Settings → Tags.", "Last major upgrade (Build 19): automatic ratings are gone. A spot is rated only after you add a rating on its page (Your ratings, near the top).", "Each rating can read this spot's forecast and any number of buoys, each with its own swell windows, height range and period, plus optional wind and tide, with your own weights and alerts for good hours coming up."]};
 const SCHEMA = 2;
 const DB_NAME = 'surfboard-tracker';
 const STORES = ['options', 'boards', 'sessions', 'spots', 'photos', 'meta', 'fins', 'finLinks'];
@@ -3945,6 +3964,87 @@ function installHelp() {
   </div>`;
 }
 
+/* ---------- Tags for boards and fins ----------
+   Your own labels with a color, e.g. "To sell". Kept in meta 'tags' (so backups carry them) as
+   [{ id, name, color }]; boards and fins hold the ids they have in `tags`. An item's first tag, in the order of
+   the tag list, colors its tile and table row. Edit the list in Settings → Tags. */
+const DEFAULT_TAGS = [
+  { id: 'tag:to-sell', name: 'To sell', color: '#e8843f' },
+  { id: 'tag:needs-repair', name: 'Needs repair', color: '#d64541' },
+  { id: 'tag:loaner', name: 'Loaner', color: '#2f7fe0' },
+  { id: 'tag:keeper', name: 'Keeper', color: '#3fb36b' }
+];
+const TAG_COLORS = ['#e8843f', '#d64541', '#2f7fe0', '#3fb36b', '#8e5bd6', '#e8c547', '#1f9d8f', '#7a8a91'];
+const tagList = () => Array.isArray(S.meta.tags) ? S.meta.tags : DEFAULT_TAGS;
+const tagById = id => tagList().find(t => t.id === id);
+const itemTags = x => { const ids = new Set((x && x.tags) || []); return tagList().filter(t => ids.has(t.id)); };
+/* Inline style that colors a tile or row by its first tag. */
+const tagStyle = x => { const t = itemTags(x)[0]; return t ? ` style="--tagc:${t.color}"` : ''; };
+const tagClass = x => itemTags(x).length ? ' tagged' : '';
+const tagChips = x => itemTags(x).map(t => `<span class="tchip" style="--tagc:${t.color}">${esc(t.name)}</span>`).join('');
+function tagPickerHTML(x) {
+  const on = new Set((x && x.tags) || []);
+  return `<h2 class="sec">Tags</h2>
+    <div class="chipsel tagsel">${tagList().map(t => `<label class="tagpick" style="--tagc:${t.color}"><input type="checkbox" name="tags" value="${esc(t.id)}" ${on.has(t.id) ? 'checked' : ''}><span>${esc(t.name)}</span></label>`).join('')}</div>
+    <p class="note">The first tag colors the tile and table row. <a href="#/settings/tags">Edit tags</a></p>`;
+}
+/* Ids picked in a form, in tag-list order (unknown ids dropped). */
+const readTags = fd => { const got = new Set(fd.getAll('tags')); return tagList().filter(t => got.has(t.id)).map(t => t.id); };
+function tagFilterHTML(pref) {
+  const used = tagList().filter(t => [...S.boards, ...S.fins].some(x => (x.tags || []).includes(t.id)));
+  if (!used.length) return '';
+  return `<select data-pref="${pref}" aria-label="Filter by tag"><option value="">All tags</option>${used.map(t => `<option value="${esc(t.id)}" ${prefs[pref] === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>`;
+}
+async function saveTags(list) { await setMeta('tags', list); await loadAll(); }
+function viewTags() {
+  setTop('Tags', '#/settings');
+  const count = id => S.boards.filter(b => (b.tags || []).includes(id)).length + S.fins.filter(f => (f.tags || []).includes(id)).length;
+  setMain(`<div id="tagPage"><p class="note">Tag boards and fins on their edit pages. The first tag an item has (in this order) colors its tile and table row.</p>
+    <div class="card" id="tagRows">${tagList().map((t, i, a) => `<div class="tagrow" data-id="${esc(t.id)}">
+        <input type="color" value="${esc(t.color)}" data-tag="color" aria-label="Color for ${esc(t.name)}">
+        <input type="text" value="${esc(t.name)}" maxlength="30" data-tag="name" aria-label="Tag name">
+        <span class="sub">${count(t.id) || ''}</span>
+        <button type="button" data-tag="up" aria-label="Move up" ${i ? '' : 'disabled'}>&uarr;</button>
+        <button type="button" data-tag="del" aria-label="Delete ${esc(t.name)}">&times;</button></div>`).join('') || '<div class="stack sub">No tags.</div>'}</div>
+    <div class="actions-row"><button type="button" class="primary" data-tag="add">Add a tag</button></div></div>`);
+  const box = $('#tagRows');
+  const cur = () => tagList().map(t => ({ ...t }));
+  box.addEventListener('change', async e => {
+    const row = e.target.closest('.tagrow'); if (!row) return;
+    const list = cur(), t = list.find(x => x.id === row.dataset.id); if (!t) return;
+    if (e.target.dataset.tag === 'color') t.color = e.target.value;
+    if (e.target.dataset.tag === 'name') {
+      const n = e.target.value.trim();
+      if (!n || list.some(x => x !== t && x.name.toLowerCase() === n.toLowerCase())) { toast(n ? 'There is already a tag with that name.' : 'A tag needs a name.'); e.target.value = t.name; return; }
+      t.name = n;
+    }
+    await saveTags(list); toast('Tag saved');
+  });
+  $('#tagPage').addEventListener('click', async e => {
+    const b = e.target.closest('button[data-tag]'); if (!b) return;
+    const list = cur();
+    if (b.dataset.tag === 'add') {
+      let n = 'New tag', k = 2; while (list.some(x => x.name === n)) n = `New tag ${k++}`;
+      list.push({ id: 'tag:' + newId(), name: n, color: TAG_COLORS[list.length % TAG_COLORS.length] });
+      await saveTags(list); route();
+      setTimeout(() => { const i = [...document.querySelectorAll('#tagRows [data-tag=name]')].pop(); if (i) { i.focus(); i.select(); } }, 50);
+      return;
+    }
+    const id = b.closest('.tagrow').dataset.id, i = list.findIndex(x => x.id === id);
+    if (b.dataset.tag === 'up' && i > 0) { [list[i - 1], list[i]] = [list[i], list[i - 1]]; await saveTags(list); route(); }
+    if (b.dataset.tag === 'del') {
+      const n = count(id);
+      if (!n) return deleteTag(id);
+      confirmDialog(`Delete "${list[i].name}"?`, `It comes off ${plural(n, 'tagged item')} (boards and fins).`, `<button class="danger" id="tagDelOk">Delete tag</button>`);
+      $('#tagDelOk').addEventListener('click', () => { closeDialog(); deleteTag(id); });
+    }
+  });
+  async function deleteTag(id) {
+    const strip = x => (x.tags || []).includes(id) ? [{ ...x, tags: x.tags.filter(y => y !== id) }] : [];
+    await putMany('boards', S.boards.flatMap(strip)); await putMany('fins', S.fins.flatMap(strip));
+    await saveTags(cur().filter(x => x.id !== id)); toast('Tag deleted'); route();
+  }
+}
 /* =========================================================
    BOARDS
    ========================================================= */
@@ -3952,6 +4052,7 @@ function filteredBoards() {
   let list = S.boards.filter(b => prefs.showRetired || !b.retired);
   if (prefs.filterType && listOn('type')) list = list.filter(b => b.type === prefs.filterType);
   if (prefs.filterShaper) list = list.filter(b => (b.shaper || '') === prefs.filterShaper);
+  if (prefs.filterBoardTag && tagById(prefs.filterBoardTag)) list = list.filter(b => (b.tags || []).includes(prefs.filterBoardTag));
   const st = new Map(list.map(b => [b.id, statsOf(sessionsFor('boardId', b.id))]));
   const by = {
     model: (a, b) => boardName(a).localeCompare(boardName(b)),
@@ -4070,22 +4171,23 @@ function viewBoards() {
       <select data-pref="filterShaper" aria-label="Filter by shaper">
         <option value="">All shapers</option>${shapers.map(s => `<option ${prefs.filterShaper === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
       </select>
+      ${tagFilterHTML('filterBoardTag')}
       <label class="check"><input type="checkbox" data-pref="showRetired" ${prefs.showRetired ? 'checked' : ''}> Show retired</label>
     </div>`;
   let body;
   if (!list.length) body = `<div class="empty"><div class="big">No boards match</div><div>Change the filters above.</div></div>`;
   else if (v === 'table') {
     body = `<div class="card"><table class="list"><thead><tr><th></th><th>Board</th><th>Length</th><th class="num">Sessions</th></tr></thead><tbody>
-      ${list.map(b => `<tr class="click ${b.retired ? 'retired' : ''}" data-href="#/board/${esc(b.id)}">
+      ${list.map(b => `<tr class="click ${b.retired ? 'retired' : ''}${tagClass(b)}" data-href="#/board/${esc(b.id)}"${tagStyle(b)}>
         <td style="width:52px">${photoUrl(b.photoId, true) ? `<img class="thumb" src="${photoUrl(b.photoId, true)}" alt="">` : '<div class="thumb"></div>'}</td>
-        <td><a href="#/board/${esc(b.id)}"><strong>${esc(boardName(b))}</strong><br><span class="sub">${esc([b.shaper, listOn('type') ? optLabel(b.type) : ''].filter(Boolean).join(' · '))}</span></a></td>
+        <td><a href="#/board/${esc(b.id)}"><strong>${esc(boardName(b))}</strong><br><span class="sub">${esc([b.shaper, listOn('type') ? optLabel(b.type) : ''].filter(Boolean).join(' · '))}</span></a>${itemTags(b).length ? `<div class="tchips">${tagChips(b)}</div>` : ''}</td>
         <td class="nowrap">${esc(fmtLen(b.length))}</td>
         <td class="num">${st.get(b.id).count}</td></tr>`).join('')}
     </tbody></table></div>`;
   } else if (v === 'tiles') {
     body = `<div class="tiles">${list.map(b => `
-      <a class="tile ${b.retired ? 'retired' : ''}" href="#/board/${esc(b.id)}">
-        <div class="ph">${photoBox(b, true)}</div>
+      <a class="tile ${b.retired ? 'retired' : ''}${tagClass(b)}" href="#/board/${esc(b.id)}"${tagStyle(b)}>
+        <div class="ph">${photoBox(b, true)}${itemTags(b).length ? `<div class="tchips over">${tagChips(b)}</div>` : ''}</div>
         <div class="meta"><div class="name">${esc(boardName(b))}</div>
         <div class="sub">${esc([fmtLen(b.length), listOn('type') ? optLabel(b.type) : ''].filter(Boolean).join(' · ')) || '&nbsp;'}</div></div>
       </a>`).join('')}</div>`;
@@ -4190,7 +4292,7 @@ function viewBoard(id) {
   setTop(boardName(b), '#/boards', `<a class="hact" href="#/board/${esc(id)}/edit">Edit</a>`);
   setMain(`
     ${galleryHTML(b, BOARD_ICON)}
-    <div class="title-block"><h2>${esc(boardName(b))}${b.retired ? ` <span class="tag">${esc(b.retireReason ? optLabel(b.retireReason) : 'Retired')}</span>` : ''}</h2><div class="sub">${esc(b.shaper || 'Shaper not set')}</div></div>
+    <div class="title-block"><h2>${esc(boardName(b))}${b.retired ? ` <span class="tag">${esc(b.retireReason ? optLabel(b.retireReason) : 'Retired')}</span>` : ''}</h2><div class="sub">${esc(b.shaper || 'Shaper not set')}</div>${itemTags(b).length ? `<div class="tchips">${tagChips(b)}</div>` : ''}</div>
     <div class="actions-row"><a class="btn primary" href="#/sessions/new?board=${esc(id)}">Log a session</a></div>
     <h2 class="sec">Stats</h2>
     <div class="stats">
@@ -4264,6 +4366,7 @@ function viewBoardForm(id) {
       </div>
       <h2 class="sec">Shape and fins</h2>
       ${boardListsOn().map(k => `<div class="field"><label for="f_${k}">${esc(listByKey(k).name)}</label>${pickerHTML(k, v[k], k, 'f_' + k)}</div>`).join('')}
+      ${tagPickerHTML(v)}
       <h2 class="sec">Notes</h2>
       <div class="field"><textarea name="notes" id="notes" aria-label="Notes" maxlength="4000" placeholder="Fin setup, dings, how it rides...">${esc(v.notes)}</textarea></div>
       <h2 class="sec">Cost</h2>
@@ -4298,6 +4401,7 @@ async function saveBoard(form) {
   const b = existing ? { ...existing } : { id: 'board:' + newId(), createdAt: new Date().toISOString() };
   const retired = fd.get('retired') === 'on';
   const reason = retired ? (listOn('retireReason') ? fd.get('retireReason') || '' : existing && existing.retireReason || '') : '';
+  b.tags = readTags(fd);
   Object.assign(b, { model, shaper, length: num('length'), width: num('width'), thickness: num('thickness'), volume: num('volume'), notes: (fd.get('notes') || '').trim(),
     purchasePrice: num('purchasePrice'), retired, retireReason: reason, soldPrice: retired && reason === SOLD ? num('soldPrice') : null,
     retiredAt: retired ? (existing && existing.retired && existing.retiredAt) || new Date().toISOString().slice(0, 10) : null });
@@ -4377,6 +4481,7 @@ function pairDialog(kind, id) {
 function filteredFins() {
   let list = S.fins.filter(f => prefs.showRetiredFins || !f.retired);
   if (prefs.filterFinSetup && listOn('finSetup')) list = list.filter(f => f.finSetup === prefs.filterFinSetup);
+  if (prefs.filterFinTag && tagById(prefs.filterFinTag)) list = list.filter(f => (f.tags || []).includes(prefs.filterFinTag));
   const st = new Map(list.map(f => [f.id, statsOf(sessionsWithFin(f.id))]));
   const by = {
     name: (a, b) => finName(a).localeCompare(finName(b)),
@@ -4404,17 +4509,18 @@ function viewFins() {
     <div class="filters">
       <select data-pref="finSort" aria-label="Sort" ${v === 'stats' ? 'hidden' : ''}>${[['name', 'Sort: Name'], ['brand', 'Sort: Brand'], ['boards', 'Sort: Most boards'], ['sessions', 'Sort: Most ridden'], ['fun', 'Sort: Most fun']].map(([k, l]) => `<option value="${k}" ${prefs.finSort === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
       ${listOn('finSetup') ? `<select data-pref="filterFinSetup" aria-label="Filter by configuration"><option value="">All configurations</option>${usedSetups.map(o => `<option value="${esc(o.id)}" ${prefs.filterFinSetup === o.id ? 'selected' : ''}>${esc(o.value)}</option>`).join('')}</select>` : '<span></span>'}
+      ${tagFilterHTML('filterFinTag')}
       <label class="check"><input type="checkbox" data-pref="showRetiredFins" ${prefs.showRetiredFins ? 'checked' : ''}> Show retired</label>
     </div>`;
   let body;
   if (!list.length) body = `<div class="empty"><div class="big">No fins match</div><div>Change the filters above.</div></div>`;
   else if (v === 'tiles') body = `<div class="tiles">${list.map(f => `
-    <a class="tile ${f.retired ? 'retired' : ''}" href="#/fin/${encodeURIComponent(f.id)}"><div class="ph sq">${finPhoto(f, true)}</div>
+    <a class="tile ${f.retired ? 'retired' : ''}${tagClass(f)}" href="#/fin/${encodeURIComponent(f.id)}"${tagStyle(f)}><div class="ph sq">${finPhoto(f, true)}${itemTags(f).length ? `<div class="tchips over">${tagChips(f)}</div>` : ''}</div>
       <div class="meta"><div class="name">${esc(finName(f))}</div><div class="sub">${esc(finSub(f)) || '&nbsp;'}</div></div></a>`).join('')}</div>`;
   else body = `<div class="card"><table class="list"><thead><tr><th></th><th>Fins</th><th class="num">Boards</th><th class="num">Rides</th></tr></thead><tbody>
-    ${list.map(f => `<tr class="click ${f.retired ? 'retired' : ''}" data-href="#/fin/${encodeURIComponent(f.id)}">
+    ${list.map(f => `<tr class="click ${f.retired ? 'retired' : ''}${tagClass(f)}" data-href="#/fin/${encodeURIComponent(f.id)}"${tagStyle(f)}>
       <td style="width:52px">${photoUrl(f.photoId, true) ? `<img class="thumb" src="${photoUrl(f.photoId, true)}" alt="">` : '<div class="thumb"></div>'}</td>
-      <td><a href="#/fin/${encodeURIComponent(f.id)}"><strong>${esc(finName(f))}</strong><br><span class="sub">${esc(finSub(f))}</span></a></td>
+      <td><a href="#/fin/${encodeURIComponent(f.id)}"><strong>${esc(finName(f))}</strong><br><span class="sub">${esc(finSub(f))}</span></a>${itemTags(f).length ? `<div class="tchips">${tagChips(f)}</div>` : ''}</td>
       <td class="num">${boardsForFin(f.id).length}</td><td class="num">${st.get(f.id).count}</td></tr>`).join('')}
     </tbody></table></div>`;
   if (v === 'stats' && list.length) body = finStatsHTML(list, st);
@@ -4433,7 +4539,7 @@ function viewFin(id) {
   setTop(finName(f), '#/fins', `<a class="hact" href="#/fin/${encodeURIComponent(id)}/edit">Edit</a>`);
   setMain(`
     ${galleryHTML(f, FIN_ICON)}
-    <div class="title-block"><h2>${esc(finName(f))}${f.retired ? ' <span class="tag">Retired</span>' : ''}</h2><div class="sub">${esc(finSub(f))}</div></div>
+    <div class="title-block"><h2>${esc(finName(f))}${f.retired ? ' <span class="tag">Retired</span>' : ''}</h2><div class="sub">${esc(finSub(f))}</div>${itemTags(f).length ? `<div class="tchips">${tagChips(f)}</div>` : ''}</div>
     <h2 class="sec">Stats</h2>
     <div class="stats">
       <div class="stat"><div class="v">${st.count}</div><div class="k">Sessions ridden</div></div>
@@ -4479,6 +4585,7 @@ function viewFinForm(id) {
       </div>
       <h2 class="sec">Paired boards</h2>
       <div class="card"><div class="picklist" style="padding:4px 12px">${boards.map(b => `<label class="pickrow"><input type="checkbox" name="boards" value="${esc(b.id)}" ${paired.has(b.id) ? 'checked' : ''}><span><span class="label">${esc(boardFull(b))}</span>${v.finSystem && systemMismatch(v, b) ? '<br><span class="sub">Different fin system</span>' : ''}</span></label>`).join('') || '<div class="sub" style="padding:10px 4px">No boards yet.</div>'}</div></div>
+      ${tagPickerHTML(v)}
       <h2 class="sec">Notes</h2>
       <div class="field"><textarea name="notes" aria-label="Notes" maxlength="4000" placeholder="Where they work best, fronts vs rears, damage...">${esc(v.notes)}</textarea></div>
       ${f ? `<label class="check"><input type="checkbox" name="retired" ${v.retired ? 'checked' : ''}> Retired (hidden from lists and pickers)</label>` : ''}
@@ -4496,6 +4603,7 @@ async function saveFin(form) {
   const num = k => { const x = fd.get(k); return x === '' || x == null ? null : Number(x); };
   const existing = fform.id ? finById(fform.id) : null;
   const f = existing ? { ...existing } : { id: 'fin:' + newId(), createdAt: new Date().toISOString() };
+  f.tags = readTags(fd);
   Object.assign(f, { name, base: num('base'), depth: num('depth'), area: num('area'), pieces: num('pieces'), acquired: fd.get('acquired') || '', notes: (fd.get('notes') || '').trim(), retired: fd.get('retired') === 'on' });
   for (const k of finListsOn()) f[k] = fd.get(k) || '';
   const gone = await applyPhotoEdits(f, 'finId');
@@ -5439,6 +5547,11 @@ function viewHelp() {
     ${sec('Fins', `<ul>
       <li>Add fin sets on the Fins page: setup, shape, brand, size, material, flex, foil, condition and photos. View them as a table or tiles, or switch to Stats for counts by configuration, system, brand, size and more, the most ridden sets, and boards with no fins for their system.</li>
       <li><strong>Pair</strong> fins with the boards they fit (a set can go with many boards, and a board with many sets). Paired fins show up when you log a session on that board.</li></ul>`)}
+    ${sec('Tags', `<ul>
+      <li>Tag boards and fins on their edit pages, for example <strong>To sell</strong>, Needs repair, Loaner or Keeper. Tap a tag to turn it on or off; an item can have several.</li>
+      <li>An item's first tag (in the order of your tag list) tints its tile and table row and edges it in that color; all its tags show as colored chips on the tile, row and detail page.</li>
+      <li>Filter the Boards or Fins page by tag with the <strong>All tags</strong> menu (it appears once something is tagged).</li>
+      <li>Settings → <strong>Tags</strong>: add a tag, rename it, pick its color, move it up (which decides the color when an item has several), or delete it (it comes off every board and fin).</li></ul>`)}
     ${sec('Logging and editing sessions', `<ul>
       <li>Log a session from the Sessions page or a board's page: board, spot, date, start time, length, wave size, wave description, fins used, a fun rating (1–5 stars) and notes.</li>
       <li>Pick the spot from the list or tap <strong>Map</strong> to choose it on a map. Tap an empty place on that map to add a new spot.</li>
@@ -5501,6 +5614,8 @@ function viewSettings() {
   const groups = [...new Set(LISTS.map(l => l.group))];
   setMain(`
     <div class="card"><a class="row" href="#/settings/help"><span class="grow"><span class="label">How to use</span><br><span class="sub">A quick guide to every part of the app</span></span><span class="chev" aria-hidden="true">&#8250;</span></a></div>
+    <h2 class="sec">Tags</h2>
+    <div class="card"><a class="row" href="#/settings/tags"><span class="grow"><span class="label">Tags for boards and fins</span><br><span class="sub">${esc(tagList().map(t => t.name).join(', ') || 'None')}</span></span><span class="chev" aria-hidden="true">&#8250;</span></a></div>
     ${groups.map(g => `<h2 class="sec">${esc(g)} lists</h2><div class="card">${LISTS.filter(l => l.group === g).map(listRow).join('')}</div>`).join('')}
     <p class="note">These are the choices offered when you add a board or log a session. Open a list to turn the whole field off if you don't use it.</p>
     <h2 class="sec">Spots</h2>
@@ -5978,6 +6093,7 @@ function route() {
     case 'spot': return parts[2] === 'day' ? viewSpotDay(parts[1], parts[3]) : viewSpotPage(parts[1]);
     case 'settings':
       if (parts[1] === 'help') return viewHelp();
+      if (parts[1] === 'tags') return viewTags();
       if (parts[1] === 'list') return viewList(parts[2]);
       if (parts[1] === 'spots') return parts[2] === 'new' ? viewSpotForm(null) : viewSpots();
       if (parts[1] === 'spot') return viewSpotForm(parts[2]);
