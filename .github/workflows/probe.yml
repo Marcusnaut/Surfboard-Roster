@@ -1,24 +1,28 @@
 name: probe
 on: workflow_dispatch
+permissions: { contents: write }
 jobs:
   p:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - run: |
+          mkdir s && cd s
+          curl -sS "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations.json?type=tidepredictions" -o all.json
+          python3 - <<'PY'
+          import json
+          d = json.load(open('all.json'))['stations']
+          out = []
+          for s in d:
+              try: out.append([s['id'], s['name'], round(float(s['lat']), 4), round(float(s['lng']), 4), s.get('state') or '', 'R' if s.get('type') == 'R' else 'S'])
+              except Exception: pass
+          print(len(out), out[:3])
+          json.dump({'source': 'NOAA CO-OPS tide prediction stations', 'fields': ['id', 'name', 'lat', 'lon', 'state', 'type'], 'stations': out}, open('tidestations.json', 'w'), separators=(',', ':'))
+          PY
+          ls -la tidestations.json
           D=$(date -u +%Y%m%d)
-          N='https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?product=predictions&application=SurfboardTracker&time_zone=gmt&units=metric&format=json'
-          echo "== CORS"; curl -sS -D - -o /dev/null -H 'Origin: https://marcusnaut.github.io' "$N&begin_date=$D&range=24&datum=MLLW&station=9411340&interval=hilo" | grep -i -E "access-control|HTTP/"
-          for st in 9411340 9411189 9411399 9410840; do echo "== hilo MLLW $st"; curl -sS "$N&begin_date=$D&range=48&datum=MLLW&station=$st&interval=hilo" | head -c 700; echo; done
-          echo "== hilo MSL 9411340"; curl -sS "$N&begin_date=$D&range=48&datum=MSL&station=9411340&interval=hilo" | head -c 700; echo
-          echo "== datums 9411340"; curl -sS "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9411340/datums.json?units=metric" | python3 -c "import json,sys;d=json.load(sys.stdin);print([(x['name'],x['value']) for x in d['datums'] if x['name'] in ('MLLW','MSL','MHHW','NAVD88','STND','MLW','MHW')])"
-          echo "== tide stations near Ventura"; curl -sS "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations.json?type=tidepredictions" | python3 -c "
-          import json,sys,math
-          d=json.load(sys.stdin)['stations']
-          r=[(math.hypot(float(s['lat'])-34.27,(float(s['lng'])+119.29)*0.83),s['id'],s['name'],s.get('type'),s.get('reference_id')) for s in d]
-          r.sort(); [print(round(x[0]*111),'km',*x[1:]) for x in r[:12]]"
-          echo "== open-meteo C Street hourly sea level (UTC)"; curl -sS "https://marine-api.open-meteo.com/v1/marine?latitude=34.2753&longitude=-119.3042&hourly=sea_level_height_msl&timezone=GMT&forecast_days=2&cell_selection=sea" | python3 -c "
-          import json,sys;d=json.load(sys.stdin);h=d['hourly'];print(d.get('latitude'),d.get('longitude'),d.get('hourly_units'))
-          v=h['sea_level_height_msl'];t=h['time']
-          for i in range(1,len(v)-1):
-              if v[i] is not None and v[i-1] is not None and v[i+1] is not None and ((v[i]>=v[i-1] and v[i]>v[i+1]) or (v[i]<=v[i-1] and v[i]<v[i+1])): print(t[i], v[i])"
+          echo "== hourly at subordinate 9411189"; curl -sS "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?product=predictions&application=SurfboardTracker&begin_date=$D&range=6&datum=MLLW&station=9411189&time_zone=gmt&units=metric&interval=h&format=json" | head -c 300; echo
+          echo "== past date hilo"; curl -sS "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?product=predictions&application=SurfboardTracker&begin_date=20261101&range=24&datum=MLLW&station=9411189&time_zone=gmt&units=metric&interval=hilo&format=json" | head -c 300; echo
+          echo "== 9 day range size"; curl -sS "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?product=predictions&application=SurfboardTracker&begin_date=$D&range=216&datum=MLLW&station=9411189&time_zone=gmt&units=metric&interval=hilo&format=json" | wc -c
+          rm all.json
+          git init -q -b probe-samples && git add -A && git -c user.name=p -c user.email=p@p commit -qm samples && git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" probe-samples
