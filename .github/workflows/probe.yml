@@ -1,0 +1,24 @@
+name: probe
+on: workflow_dispatch
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: |
+          D=$(date -u +%Y%m%d)
+          N='https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?product=predictions&application=SurfboardTracker&time_zone=gmt&units=metric&format=json'
+          echo "== CORS"; curl -sS -D - -o /dev/null -H 'Origin: https://marcusnaut.github.io' "$N&begin_date=$D&range=24&datum=MLLW&station=9411340&interval=hilo" | grep -i -E "access-control|HTTP/"
+          for st in 9411340 9411189 9411399 9410840; do echo "== hilo MLLW $st"; curl -sS "$N&begin_date=$D&range=48&datum=MLLW&station=$st&interval=hilo" | head -c 700; echo; done
+          echo "== hilo MSL 9411340"; curl -sS "$N&begin_date=$D&range=48&datum=MSL&station=9411340&interval=hilo" | head -c 700; echo
+          echo "== datums 9411340"; curl -sS "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9411340/datums.json?units=metric" | python3 -c "import json,sys;d=json.load(sys.stdin);print([(x['name'],x['value']) for x in d['datums'] if x['name'] in ('MLLW','MSL','MHHW','NAVD88','STND','MLW','MHW')])"
+          echo "== tide stations near Ventura"; curl -sS "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations.json?type=tidepredictions" | python3 -c "
+          import json,sys,math
+          d=json.load(sys.stdin)['stations']
+          r=[(math.hypot(float(s['lat'])-34.27,(float(s['lng'])+119.29)*0.83),s['id'],s['name'],s.get('type'),s.get('reference_id')) for s in d]
+          r.sort(); [print(round(x[0]*111),'km',*x[1:]) for x in r[:12]]"
+          echo "== open-meteo C Street hourly sea level (UTC)"; curl -sS "https://marine-api.open-meteo.com/v1/marine?latitude=34.2753&longitude=-119.3042&hourly=sea_level_height_msl&timezone=GMT&forecast_days=2&cell_selection=sea" | python3 -c "
+          import json,sys;d=json.load(sys.stdin);h=d['hourly'];print(d.get('latitude'),d.get('longitude'),d.get('hourly_units'))
+          v=h['sea_level_height_msl'];t=h['time']
+          for i in range(1,len(v)-1):
+              if v[i] is not None and v[i-1] is not None and v[i+1] is not None and ((v[i]>=v[i-1] and v[i]>v[i+1]) or (v[i]<=v[i-1] and v[i]<v[i+1])): print(t[i], v[i])"
