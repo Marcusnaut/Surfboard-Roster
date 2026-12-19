@@ -693,9 +693,9 @@ svg.chart .warrow { fill: #5b7fa6; }
 <script>
 'use strict';
 const APP_ID = 'surfboard-tracker';
-const BUILD = 'Build 21.2 (make your own tags with any color)';
+const BUILD = 'Build 21.3 (NOAA tide predictions, tide-table heights)';
 /* Shown with the "new version" notice and under How to use. Keep it on one line of valid JSON: the running app reads it from the new file. */
-const WHATS_NEW = {"summary": "This update lets you make your own tags, with any color, right from a board or fin's edit page; Build 21 added tags that color tiles and table rows, and since Build 19 each spot's rating is yours to set up.", "notes": ["This update (21.2): + New tag on board and fin edit pages: name it, pick a color (eight quick colors or any color) and it's switched on for that item.", "This update: Add a tag in Settings → Tags uses the same name-and-color panel; tap a tag's color square there to change it.", "This update (21.1): Sort: Tag groups boards and fins by their first tag, in the order of your tag list, with untagged items last.", "This update: tag boards and fins on their edit pages (To sell, Needs repair, Loaner, Keeper to start).", "This update: an item's first tag colors its tile and table row, and the tags show as colored chips; filter Boards and Fins by tag.", "This update: add, rename, recolor, reorder and delete tags in Settings → Tags.", "Last major upgrade (Build 19): automatic ratings are gone. A spot is rated only after you add a rating on its page (Your ratings, near the top).", "Each rating can read this spot's forecast and any number of buoys, each with its own swell windows, height range and period, plus optional wind and tide, with your own weights and alerts for good hours coming up."]};
+const WHATS_NEW = {"summary": "This update fixes tide heights: they now come from NOAA's tide predictions, the same numbers as tide tables; since Build 19 each spot's rating is yours to set up.", "notes": ["This update (21.3): tides come from NOAA predictions at the nearest station, in height above mean lower low water, the tide-table zero. Before, tide was a rough model measured from mean sea level, which read about 1.5 ft too low at Ventura (e.g. a 5.4 ft high showed as 3.8 ft).", "This update: tide ranges in your ratings were moved up 1.5 ft to match; check them on your spot pages. Sessions logged before keep their old tide numbers.", "This update: shore hazard and new session tide lookups use NOAA tides too.", "Last major upgrade (Build 19): automatic ratings are gone. A spot is rated only after you add a rating on its page (Your ratings, near the top).", "Each rating can read this spot's forecast and any number of buoys, each with its own swell windows, height range and period, plus optional wind and tide, with your own weights and alerts for good hours coming up."]};
 const SCHEMA = 2;
 const DB_NAME = 'surfboard-tracker';
 const STORES = ['options', 'boards', 'sessions', 'spots', 'photos', 'meta', 'fins', 'finLinks'];
@@ -2898,6 +2898,87 @@ async function nwsWind(lat, lon) {
     }).filter(p => p.s != null && Number.isFinite(p.t));
   } catch (e) { return []; }
 }
+/* ---------- Tides: NOAA predictions ----------
+   Official NOAA tide predictions from the nearest prediction station (within 60 km; list in tidestations.json),
+   in meters above mean lower low water (MLLW): the same numbers as tide tables and surf reports. Many stations
+   (Ventura among them) publish only high and low times and heights, so the curve between them is drawn the
+   standard way, half a cosine from each turn to the next. The turns themselves are kept in the series as points
+   with `turn` set, so highs and lows show their exact NOAA times and heights.
+   Far from any station the app falls back to Open-Meteo's modeled sea level, which measures from its own mean sea
+   level (about 1.5 ft below the MLLW numbers here) and is only a rough guide; ratings ignore tide there. */
+const TIDE_API = 'https://api.tidesandcurrents.noaa.gov/api/prod/datagetter';
+let tideStations = null;
+async function loadTideStations() {
+  if (!tideStations) tideStations = fetch('tidestations.json').then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(j => j.stations).catch(e => { tideStations = null; throw e; });
+  return tideStations;
+}
+async function tideStationFor(lat, lon) {
+  let list;
+  try { list = await loadTideStations(); } catch (e) { return null; }
+  let best = null, bd = 60;
+  for (const [id, name, la, lo] of list) { if (Math.abs(la - lat) > 0.7) continue; const d = gcDistKm(lat, lon, la, lo); if (d < bd) { bd = d; best = { id, name, km: d }; } }
+  return best;
+}
+const ymdUTC = t => new Date(t).toISOString().slice(0, 10).replace(/-/g, '');
+const tideHiloCache = new Map();
+/* High and low predictions for a station from `from` (ms, rounded down to the UTC day) for `hours` hours, in meters above MLLW. */
+async function noaaHilo(id, from, hours) {
+  const day = Math.floor(from / 86400000) * 86400000, key = `${id}|${day}|${hours}`, hit = tideHiloCache.get(key);
+  if (hit && Date.now() - hit.at < 6 * 3600000) return hit.p;
+  const p = (async () => {
+    const q = new URLSearchParams({ product: 'predictions', application: 'SurfboardTracker', begin_date: ymdUTC(day), range: String(hours), datum: 'MLLW', station: id, time_zone: 'gmt', units: 'metric', interval: 'hilo', format: 'json' });
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 10000);
+    try {
+      const r = await fetch(`${TIDE_API}?${q}`, { signal: ctl.signal });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      if (!j.predictions) throw new Error((j.error && j.error.message) || 'no predictions');
+      return j.predictions.map(x => ({ t: Date.parse(x.t.replace(' ', 'T') + ':00Z'), h: +x.v, type: x.type === 'H' ? 'high' : 'low' })).filter(x => Number.isFinite(x.t) && Number.isFinite(x.h));
+    } finally { clearTimeout(timer); }
+  })();
+  tideHiloCache.set(key, { at: Date.now(), p });
+  p.catch(() => tideHiloCache.delete(key));
+  return p;
+}
+/* Hourly curve between the turns (half-cosine), with the turns themselves included and flagged. */
+function tideCurve(hilo, from, to) {
+  const out = [], H = 3600000;
+  for (let t = Math.ceil(from / H) * H; t <= to; t += H) {
+    const k = hilo.findIndex(x => x.t >= t); if (k <= 0) continue;
+    const a = hilo[k - 1], b = hilo[k], f = (t - a.t) / Math.max(1, b.t - a.t);
+    out.push({ t, h: a.h + (b.h - a.h) * (1 - Math.cos(Math.PI * f)) / 2 });
+  }
+  for (const x of hilo) if (x.t >= from && x.t <= to) out.push({ t: x.t, h: x.h, turn: x.type });
+  return out.sort((a, b) => a.t - b.t);
+}
+/* Tides for a place between two times: { station, tide (curve, MLLW m), msl (mean sea level above MLLW, from the
+   curve's average), datum: 'MLLW' }, or null when there's no station nearby or NOAA doesn't answer. */
+async function spotTides(lat, lon, from, to) {
+  const st = await tideStationFor(lat, lon); if (!st) return null;
+  try {
+    const hours = Math.min(744, Math.ceil((to - from) / 3600000) + 72);
+    const hilo = await noaaHilo(st.id, from - 86400000, hours);
+    if (hilo.length < 3) return null;
+    const tide = tideCurve(hilo, from, to), hourly = tide.filter(p => !p.turn);
+    if (hourly.length < 3) return null;
+    return { station: st, tide, msl: hourly.reduce((s, p) => s + p.h, 0) / hourly.length, datum: 'MLLW' };
+  } catch (e) { return null; }
+}
+/* Local "YYYY-MM-DDTHH:MM" for a time, the format saved on sessions. */
+const localStamp = t => { const d = new Date(t), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; };
+/* Session tide from NOAA: height at the session's middle, rising or falling, where it sits in the day's range,
+   and the day's highs and lows. */
+async function sessionTide(spot, midStamp) {
+  const mid = parseLocal(midStamp).getTime(), d0 = parseLocal(midStamp.slice(0, 10) + 'T00:00').getTime();
+  const nt = await spotTides(spot.lat, spot.lon, d0 - 6 * 3600000, d0 + 30 * 3600000);
+  if (!nt) return null;
+  const at = tideAt(nt.tide, mid); if (!at) return null;
+  const day = nt.tide.filter(p => p.t >= d0 && p.t < d0 + 86400000), turns = day.filter(p => p.turn);
+  const lo = Math.min(...day.map(p => p.h)), hi = Math.max(...day.map(p => p.h)), pos = hi - lo > 0.05 ? (at.h - lo) / (hi - lo) : 0.5;
+  const near = nt.tide.find(p => p.turn && Math.abs(p.t - mid) < 40 * 60000);
+  return { h: Math.round(at.h * 1000) / 1000, trend: near ? 'slack' : at.rising ? 'rising' : 'falling', stage: pos < 0.34 ? 'low' : pos > 0.66 ? 'high' : 'mid',
+    turns: turns.map(p => ({ type: p.turn, t: localStamp(p.t), h: p.h })), datum: 'MLLW', station: nt.station.name };
+}
 const SWELL_MORE = ['secondary', 'tertiary'].flatMap(k => ['height', 'period', 'direction'].map(v => `${k}_swell_wave_${v}`));
 async function forecastExtras(lat, lon, more = false) {
   const key = `${lat.toFixed(2)},${lon.toFixed(2)}${more ? '+' : ''}`;
@@ -2911,9 +2992,11 @@ async function forecastExtras(lat, lon, more = false) {
     } catch (e) { return null; } finally { clearTimeout(timer); }
   };
   const base = { latitude: lat.toFixed(4), longitude: lon.toFixed(4), forecast_days: '6', timezone: 'GMT' };
-  const [w, m] = await Promise.all([
+  const now = Date.now();
+  const [w, m, nt] = await Promise.all([
     get(WEATHER_URL, { ...base, hourly: 'wind_speed_10m,wind_direction_10m,wind_gusts_10m', wind_speed_unit: 'ms' }),
-    get(MARINE_URL, { ...base, hourly: 'sea_level_height_msl,swell_wave_direction,wave_direction,sea_surface_temperature' + (more ? ',' + SWELL_MORE.join(',') : ''), cell_selection: 'sea' })
+    get(MARINE_URL, { ...base, hourly: 'sea_level_height_msl,swell_wave_direction,wave_direction,sea_surface_temperature' + (more ? ',' + SWELL_MORE.join(',') : ''), cell_selection: 'sea' }),
+    spotTides(lat, lon, now - 12 * 3600000, now + 6.5 * 86400000)
   ]);
   const series = (j, f) => { const h = j && j.hourly; return h && h.time ? h.time.map((t, i) => f(new Date(t + 'Z').getTime(), h, i)) : []; };
   const ex = {
@@ -2923,6 +3006,9 @@ async function forecastExtras(lat, lon, more = false) {
     /* Offshore swell direction. The CDIP point sits in 10 m of water, where a NW swell has already bent toward the beach. */
     sdir: series(m, (t, h, i) => ({ t, d: (h.swell_wave_direction || [])[i] ?? (h.wave_direction || [])[i] })).filter(p => p.d != null)
   };
+  /* Tide: NOAA predictions (MLLW, tide-table numbers) where a station is near; else the model's sea level. */
+  if (nt) Object.assign(ex, { tide: nt.tide, tideMsl: nt.msl, tideDatum: 'MLLW', tideSrc: nt.station });
+  else Object.assign(ex, { tideMsl: 0, tideDatum: 'model' });
   /* Buoys: the model's secondary and tertiary swells (where the wave model provides them). */
   if (more) for (const [k, pre] of [['sw2', 'secondary'], ['sw3', 'tertiary']]) {
     ex[k] = series(m, (t, h, i) => ({ t, h: (h[pre + '_swell_wave_height'] || [])[i], p: (h[pre + '_swell_wave_period'] || [])[i], d: (h[pre + '_swell_wave_direction'] || [])[i] })).filter(p => p.h != null && p.h >= 0.05);
@@ -2942,6 +3028,8 @@ function tideAt(tide, t) {
   return null;
 }
 function tideTurns(tide) {
+  /* NOAA series carry their exact highs and lows. */
+  if (tide.some(p => p.turn)) return tide.filter(p => p.turn).map(p => ({ ...p, type: p.turn }));
   const out = [];
   for (let i = 1; i < tide.length - 1; i++) {
     const [a, b, c] = [tide[i - 1].h, tide[i].h, tide[i + 1].h];
@@ -2997,8 +3085,8 @@ function buildForecast(fc, ex, opts = {}) {
     html += chart('Tide', TH, axisSVG(tAx, ty, L, W) + dayTicks(TH) + `<path d="${tl}" class="ln tide"/>`, 'Tide forecast for 5 days');
   }
   html += `${opts.noTable ? '' : daysTableHTML(fc, ex, opts.spotId, opts.buoy)}
-    <div class="sub">${esc(fc.source || '')}. Heights are significant wave height.${offshoreDir(fc, ex) ? ' Swell direction is offshore (Open-Meteo), like the buoys; in 10 m of water the swell has bent toward the beach.' : ''}${fc.link ? ` <a href="${fc.link}" target="_blank" rel="noopener">CDIP forecast</a>` : ''}${wind.length || tide.length ? (ex && ex.windSrc === 'NWS' ? ' Wind: National Weather Service. Tide: Open-Meteo.com (CC BY 4.0), modeled sea level.' : ' Wind and tide: Open-Meteo.com (CC BY 4.0); tide is modeled sea level.') : ''} Tap or drag on a chart for that hour.${opts.spotId ? ' <button type="button" class="linkbtn small" data-act="ratingHelp">About ratings</button>' : ''}</div></div>`;
-  return { html, model: { tA, tB, W, L, x, swell: use, wind, tide, turns: tideTurns(tide), sst: (ex && ex.sst) || [], more: opts.buoy && ex ? [['Secondary', ex.sw2 || []], ['Tertiary', ex.sw3 || []]] : null } };
+    <div class="sub">${esc(fc.source || '')}. Heights are significant wave height.${ex && ex.tideDatum === 'MLLW' ? ` Tide: NOAA predictions for ${esc(ex.tideSrc.name)}, height above mean lower low water (the tide-table zero).` : tide.length ? ' Tide: modeled sea level (no NOAA tide station nearby), a rough guide measured from mean sea level.' : ''}${offshoreDir(fc, ex) ? ' Swell direction is offshore (Open-Meteo), like the buoys; in 10 m of water the swell has bent toward the beach.' : ''}${fc.link ? ` <a href="${fc.link}" target="_blank" rel="noopener">CDIP forecast</a>` : ''}${wind.length || tide.length ? (ex && ex.windSrc === 'NWS' ? ' Wind: National Weather Service. Tide: Open-Meteo.com (CC BY 4.0), modeled sea level.' : ' Wind and tide: Open-Meteo.com (CC BY 4.0); tide is modeled sea level.') : ''} Tap or drag on a chart for that hour.${opts.spotId ? ' <button type="button" class="linkbtn small" data-act="ratingHelp">About ratings</button>' : ''}</div></div>`;
+  return { html, model: { tA, tB, W, L, x, swell: use, wind, tide, tideMsl: (ex && ex.tideMsl) || 0, turns: tideTurns(tide), sst: (ex && ex.sst) || [], more: opts.buoy && ex ? [['Secondary', ex.sw2 || []], ['Tertiary', ex.sw3 || []]] : null } };
 }
 function bindForecast(root, model, start, onPick) {
   if (!root || !model) return;
@@ -3010,7 +3098,7 @@ function bindForecast(root, model, start, onPick) {
     const sx = model.x(t).toFixed(1);
     charts.forEach(c => { const l = c.querySelector('.cur'); l.setAttribute('x1', sx); l.setAttribute('x2', sx); });
     const s = nearestPt(model.swell, t), w = nearestPt(model.wind, t), td = model.tide.length ? tideAt(model.tide, t) : null;
-    const hz = td && hazardOn() ? shoreHazard(s.h, s.p, td.h) : null;
+    const hz = td && hazardOn() ? shoreHazard(s.h, s.p, td.h - (model.tideMsl || 0)) : null;
     const wt = model.sst && model.sst.length ? nearestPt(model.sst, t) : null;
     const next = model.turns.find(p => p.t > t);
     out.innerHTML = `<strong>${esc(fcTime(s.t))}</strong>
@@ -3313,7 +3401,18 @@ function rateDialSVG(sp, r) {
   return svg + `<circle cx="${C}" cy="${C}" r="3" class="rd-dot"/></svg>`;
 }
 /* Settings from build 18 (sp.rate) become one setup that reads this spot's forecast. */
+/* Tide ranges saved before Build 21.3 were typed against Open-Meteo's sea level, which reads about 0.47 m
+   (1.5 ft) below NOAA's MLLW numbers on this coast (checked against NOAA Ventura, Dec 2026). */
+const MODEL_TO_MLLW = 0.47;
+async function migrateTideRanges() {
+  const fix = S.spots.filter(sp => spotProfiles(sp).some(pr => pr.tide && !pr.tide.datum));
+  if (!fix.length) return;
+  await putMany('spots', fix.map(sp => ({ ...sp, ratings: spotProfiles(sp).map(pr => pr.tide && !pr.tide.datum
+    ? { ...pr, tide: { lo: Math.round((pr.tide.lo + MODEL_TO_MLLW) * 100) / 100, hi: Math.round((pr.tide.hi + MODEL_TO_MLLW) * 100) / 100, datum: 'MLLW' } } : pr) })));
+  await loadAll();
+}
 async function migrateRatings() {
+  await migrateTideRanges();
   const old = S.spots.filter(sp => sp.rate && !Array.isArray(sp.ratings));
   if (!old.length) return;
   await putMany('spots', old.map(sp => { const { rate, ...rest } = sp;
@@ -3386,7 +3485,7 @@ function rateEditorHTML(sp, pr) {
     <div class="rs-grid">
       <label>Tide between, ${hU}<span class="rs-pair"><input type="number" step="0.1" data-rs="tideLo" value="${pr.tide ? toT(pr.tide.lo) : ''}"> and <input type="number" step="0.1" data-rs="tideHi" value="${pr.tide ? toT(pr.tide.hi) : ''}"></span></label>
     </div>
-    <p class="sub">Use the tide heights this app shows in its forecasts (above or below mean sea level, so low tides are negative).</p>
+    <p class="sub">Tide-table heights (NOAA, above mean lower low water), the same numbers the forecasts here show. Spots without a NOAA tide station nearby leave tide out.</p>
     <h4>Weights <small>how much each counts; 0 leaves it out</small></h4>
     <div class="rs-weights"><label>Height<input type="number" step="0.5" min="0" data-rs="wH" value="${W.h}"></label><label>Period<input type="number" step="0.5" min="0" data-rs="wP" value="${W.p}"></label><label>Wind<input type="number" step="0.5" min="0" data-rs="wW" value="${W.wind}"></label><label>Tide<input type="number" step="0.5" min="0" data-rs="wT" value="${W.tide}"></label></div>
     <h4>Alerts</h4>
@@ -3457,7 +3556,7 @@ function bindRatings(sp) {
           }
         }
         if (r.tide && (r.tide.lo == null || r.tide.hi == null || r.tide.hi <= r.tide.lo)) return fail('Tide needs a low and a higher high value (or leave both empty).');
-        if (r.tide) r.tide = { lo: Math.round(r.tide.lo * 100) / 100, hi: Math.round(r.tide.hi * 100) / 100 };
+        if (r.tide) r.tide = { lo: Math.round(r.tide.lo * 100) / 100, hi: Math.round(r.tide.hi * 100) / 100, datum: 'MLLW' };
         if (r.w.h + r.w.p + r.w.wind <= 0) return fail('Give height, period or wind a weight above 0.');
         const next = { id: pr.id, ...r, name: r.name || 'Rating' }, cur = spotProfiles(spotById(sp.id));
         await save(cur.some(x => x.id === pr.id) ? cur.map(x => x.id === pr.id ? next : x) : [...cur, next]);
@@ -3557,7 +3656,7 @@ function hazardSeries(fc, ex) {
   const tide = (ex && ex.tide) || [];
   if (!tide.length) return [];
   const sw = swellPoints(fc, ex);
-  return tide.map(td => { const s2 = nearestPt(sw, td.t); if (!s2 || Math.abs(s2.t - td.t) > 3 * 3600000) return null; const z = shoreHazard(s2.h, s2.p, td.h); return z && { t: td.t, ...z, h: s2.h, p: s2.p }; }).filter(Boolean);
+  return tide.map(td => { const s2 = nearestPt(sw, td.t); if (!s2 || Math.abs(s2.t - td.t) > 3 * 3600000) return null; const z = shoreHazard(s2.h, s2.p, td.h - ((ex && ex.tideMsl) || 0)); return z && { t: td.t, ...z, h: s2.h, p: s2.p }; }).filter(Boolean);
 }
 const dayHazard = (fc, ex, start) => hazardSeries(fc, ex).filter(z => z.t >= start && z.t < start + 86400000).reduce((a, z) => (!a || z.twl > a.twl ? z : a), null);
 function hazardGuideHTML() {
@@ -3567,7 +3666,7 @@ function hazardGuideHTML() {
     <ul>
       <li><strong>Runup</strong> uses the Stockdon et al. (2006) formula from wave height and period, the same one the USGS and NOAA total water level forecasts use. It assumes a typical sandy beach slope (${SHORE_SLOPE}); steeper cobble beaches run up higher, flat beaches lower.</li>
       <li><strong>Levels</strong>: under ${fmtLevel(2.5)} low; ${fmtLevel(2.5)}–${fmtLevel(3.0)} elevated (water near the back of many beaches at high tide); ${fmtLevel(3.0)}–${fmtLevel(3.5)} high (wave wash likely reaches the back beach, berms and low paths); over ${fmtLevel(3.5)} extreme (overtopping and flooding of low areas likely). Based on Sallenger's (2000) storm impact scale, where impacts start once water passes the base of the dune or back beach.</li>
-      <li>Tide is modeled sea level (Open-Meteo), so storm surge from low pressure is mostly not included, and each beach's real height isn't known. Treat it as a heads-up, not a warning; check the National Weather Service for coastal flood and high surf advisories.</li>
+      <li>Tide is NOAA's predicted tide (converted to height above mean sea level for this), or modeled sea level where there's no NOAA station, so storm surge from low pressure is not included, and each beach's real height isn't known. Treat it as a heads-up, not a warning; check the National Weather Service for coastal flood and high surf advisories.</li>
     </ul></div></div>`;
 }
 /* Ratings show as words so they aren't mistaken for wave heights; the 0–5 score is in the tooltip, or a tap on a phone. */
@@ -3629,7 +3728,17 @@ async function loadRatingSeries(spots) {
         tide: mh && mh.sea_level_height_msl ? times.map((t, i) => ({ t, h: mh.sea_level_height_msl[i] })).filter(p => p.h != null) : [] });
     });
   }
-  await loadProfileData(spots);
+  await Promise.all([loadProfileData(spots), loadSeriesTides(spots)]);
+}
+/* NOAA tides for the map's spot series, shared by spots near the same station. */
+async function loadSeriesTides(spots) {
+  const now = Date.now(), from = now - 12 * 3600000, to = now + 6.5 * 86400000;
+  await Promise.all(spots.map(async sp => {
+    const c = rateCache.get(sp.id);
+    if (!c || (c.nt && now - c.nt.at < 6 * 3600000)) return;
+    const nt = await spotTides(sp.lat, sp.lon, from, to);
+    if (nt) c.nt = { at: now, tide: nt.tide, msl: nt.msl };
+  }));
 }
 /* The spot's own forecast at time t from the map's series data: { h, p, d, wS, wD }, or null. */
 function seriesCond(sp, t) {
@@ -3640,7 +3749,8 @@ function seriesCond(sp, t) {
   if (best > 3 * 3600000) return null;
   const m = c.m || {}, w = c.w || {}, v = (o, k) => o[k] ? o[k][i] : null;
   return { h: v(m, 'swell_wave_height') ?? v(m, 'wave_height'), p: v(m, 'swell_wave_period') ?? v(m, 'wave_period'), d: v(m, 'swell_wave_direction') ?? v(m, 'wave_direction'),
-    wS: v(w, 'wind_speed_10m'), wD: v(w, 'wind_direction_10m'), tide: v(m, 'sea_level_height_msl') };
+    /* Ratings read tide in NOAA's tide-table numbers (MLLW); without a NOAA station they leave tide out. */
+    wS: v(w, 'wind_speed_10m'), wD: v(w, 'wind_direction_10m'), tide: (() => { const x = c.nt && tideAt(c.nt.tide, t); return x ? x.h : null; })() };
 }
 const ratingAt = (sp, t) => spotRating(sp, seriesCond(sp, t), null, t);
 /* ---------- rating guide: the color scale plus how the score is worked out ---------- */
@@ -3658,7 +3768,7 @@ function ratingGuideHTML(full) {
     <ul>
       <li><strong>Swell sources</strong>: this spot's forecast, one or more buoys, or both. For each one, set the swell directions that work (one or more windows), the swell height you want and the period that scores full marks. A buoy uses its live reading for the current hours and its model forecast for later hours. Each source has its own weight against the others.</li>
       <li><strong>Wind</strong>: from this spot's weather forecast. Set which directions are offshore and the speed where other wind starts to hurt.</li>
-      <li><strong>Tide</strong> (optional): the tide range that works, using the tide heights this app shows (above or below mean sea level). Leave it empty to ignore the tide.</li>
+      <li><strong>Tide</strong> (optional): the tide range that works, in tide-table heights (NOAA predictions, above mean lower low water), the same numbers the forecasts show. Leave it empty to ignore the tide.</li>
       <li><strong>Weights</strong>: how much height, period, wind and tide count. Height 3, period 2 and wind 0.5 means height matters six times as much as wind. A weight of 0 leaves that part out.</li>
       <li><strong>Alerts</strong>: switch on to see good hours coming up, and choose whether fair, good or great counts.</li>
     </ul>
@@ -3683,7 +3793,8 @@ function hazardAt(sp, t) {
   c.times.forEach((x, k) => { const d = Math.abs(x - t); if (d < best) { best = d; i = k; } });
   if (best > 3 * 3600000) return null;
   const v = k => c.m[k] ? c.m[k][i] : null;
-  return shoreHazard(v('wave_height') ?? v('swell_wave_height'), v('swell_wave_period') ?? v('wave_period'), v('sea_level_height_msl'));
+  const nt = c.nt && tideAt(c.nt.tide, t);
+  return shoreHazard(v('wave_height') ?? v('swell_wave_height'), v('swell_wave_period') ?? v('wave_period'), nt ? nt.h - c.nt.msl : v('sea_level_height_msl'));
 }
 /* Spots with no rating, hazard or swell data yet. */
 const SPOT_GRAY = '#66757b';
@@ -3852,7 +3963,7 @@ async function fetchSwell(spot, start, durationMin) {
     waveH: g('wave_height'), waveP: g('wave_period'), waveDir: g('wave_direction'), windWaveH: g('wind_wave_height')
   };
   if (sw.swellH == null && sw.waveH == null) throw new Error('No swell data for that spot and time.');
-  sw.tide = tideFrom(j.hourly.time, j.hourly.sea_level_height_msl, i);
+  sw.tide = await sessionTide(spot, mid).catch(() => null) || tideFrom(j.hourly.time, j.hourly.sea_level_height_msl, i);
   return sw;
 }
 /* Tide from the model's hourly sea level: height now, rising or falling, where it sits in the day's range, and the day's highs and lows. */
@@ -3869,7 +3980,7 @@ function tideFrom(times, levels, i) {
     if (v[k] >= v[k - 1] && v[k] > v[k + 1]) turns.push({ type: 'high', t: times[k], h: v[k] });
     if (v[k] <= v[k - 1] && v[k] < v[k + 1]) turns.push({ type: 'low', t: times[k], h: v[k] });
   }
-  return { h: v[i], trend, stage: pos < 0.34 ? 'low' : pos > 0.66 ? 'high' : 'mid', turns };
+  return { h: v[i], trend, stage: pos < 0.34 ? 'low' : pos > 0.66 ? 'high' : 'mid', turns, datum: 'model' };
 }
 const WMO = { 0: 'Clear', 1: 'Mostly clear', 2: 'Partly cloudy', 3: 'Overcast', 45: 'Fog', 48: 'Fog', 51: 'Light drizzle', 53: 'Drizzle', 55: 'Heavy drizzle', 56: 'Freezing drizzle', 57: 'Freezing drizzle', 61: 'Light rain', 63: 'Rain', 65: 'Heavy rain', 66: 'Freezing rain', 67: 'Freezing rain', 71: 'Light snow', 73: 'Snow', 75: 'Heavy snow', 77: 'Snow grains', 80: 'Showers', 81: 'Showers', 82: 'Heavy showers', 85: 'Snow showers', 86: 'Snow showers', 95: 'Thunderstorm', 96: 'Thunderstorm', 99: 'Thunderstorm' };
 async function fetchWeather(spot, start, durationMin) {
@@ -4924,7 +5035,7 @@ function condEditHTML() {
     <h4>Swell</h4>
     <div class="grid3">${f('c_swH', `Height (${hUnit()})`)}${f('c_swP', 'Period (s)')}<div class="field"><label for="c_swD">From</label>${dirSelect('c_swD')}</div></div>
     <div class="grid3">${f('c_wwH', `Wind waves (${hUnit()})`)}</div>
-    <h4>Tide</h4>
+    <h4>Tide <small>height above MLLW, like tide tables</small></h4>
     <div class="grid3">${f('c_tH', `Height (${hUnit()})`, 'inputmode="text"')}${sel('c_tS', 'Stage', [['low', 'Low'], ['mid', 'Mid'], ['high', 'High']])}${sel('c_tT', 'Trend', [['rising', 'Rising'], ['falling', 'Falling'], ['slack', 'Slack']])}</div>
     <h4>Weather</h4>
     <div class="grid3">${f('c_wS', `Wind (${windU()[1]})`)}${f('c_wG', `Gusts (${windU()[1]})`)}<div class="field"><label for="c_wD">Wind from</label>${dirSelect('c_wD')}</div></div>
@@ -4967,7 +5078,7 @@ function readCondInputs() {
     sform.suggested = sug ? sug.id : null;
   } else sform.swell = null;
   const tH = fromH(v('c_tH')), tS = v('c_tS'), tT = v('c_tT');
-  sform.tide = tH != null || tS || tT ? { ...(sform.tide || {}), h: tH, stage: tS || null, trend: tT || null, turns: [], manual: true } : null;
+  sform.tide = tH != null || tS || tT ? { ...(sform.tide || {}), h: tH, stage: tS || null, trend: tT || null, turns: [], manual: true, datum: 'MLLW' } : null;
   const wS = fromKt(v('c_wS')), wG = fromKt(v('c_wG')), wD = num(v('c_wD')), aT = fromT(v('c_aT')), sky = num(v('c_sky'));
   sform.weather = [wS, wG, wD, aT, sky].some(x => x != null) ? { ...(sform.weather || {}), windSpd: wS, gust: wG, windDir: wD, temp: aT, code: sky, manual: true } : null;
 }
@@ -5349,7 +5460,9 @@ function similarity(s, now, spotId) {
     w *= part(sw.swellP ?? sw.waveP, nw.swellP ?? nw.waveP, 3);
     w *= ang(sw.swellDir ?? sw.waveDir, nw.swellDir ?? nw.waveDir);
   }
-  w *= part(s.tide && s.tide.h, now.tide && now.tide.h, 0.45);
+  /* Older sessions saved the model's sea level (a different zero); compare heights only on the same zero. */
+  const sameZero = s.tide && now.tide && (s.tide.datum === 'MLLW') === (now.tide.datum === 'MLLW');
+  w *= part(sameZero ? s.tide.h : null, sameZero ? now.tide.h : null, 0.45);
   w *= part(s.weather && s.weather.windSpd, now.weather && now.weather.windSpd, 4);
   if (s.spotId !== spotId) w *= 0.5;
   return w;
@@ -5582,7 +5695,7 @@ function viewSpotPage(id) {
         bindForecast(box, f.model, picked, t => { picked = t; });
         /* Each rating setup's score right now, with what its sources read. */
         const now = Date.now(), pn = nearestPt(swellPoints(fc, ex), now), wn = ex && ex.wind ? nearestPt(ex.wind, now) : null;
-        const tn = ex && ex.tide && ex.tide.length ? tideAt(ex.tide, now) : null;
+        const tn = ex && ex.tideDatum === 'MLLW' && ex.tide.length ? tideAt(ex.tide, now) : null;
         fillRateNow(sp, pn ? { h: pn.h, p: pn.p, d: pn.d, o: pn.o, wS: wn && Math.abs(wn.t - now) < 3 * 3600000 ? wn.s : null, wD: wn && wn.d, tide: tn && tn.h } : null);
       };
       draw(null, true);
@@ -5672,7 +5785,8 @@ function viewHelp() {
     ${sec('Where the data comes from', `<ul>
       <li>Wave forecasts and map layers: data courtesy of <a href="https://cdip.ucsd.edu/" target="_blank" rel="noopener">CDIP</a>, Scripps Institution of Oceanography.</li>
       <li>Water temperature map: NASA GIBS, JPL MUR sea surface temperature analysis (US government data). Spot water temperature: Open-Meteo.</li>
-      <li>Swell, tide and weather: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a> (CC BY 4.0). Tide is modeled sea level, not a tide table.</li>
+      <li>Swell and weather: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a> (CC BY 4.0).</li>
+      <li>Tide: <a href="https://tidesandcurrents.noaa.gov/" target="_blank" rel="noopener">NOAA tide predictions</a> from the nearest station, in feet (or meters) above mean lower low water, the zero used by tide tables and surf reports. Many stations give only high and low times, so the curve between them is drawn smoothly. Where there's no NOAA station within 60 km, tide is Open-Meteo's modeled sea level, measured from mean sea level and only a rough guide.</li>
       <li>Buoys: NOAA National Data Buoy Center. Base maps: USGS The National Map. Place search: OpenStreetMap (Nominatim).</li>
       <li>Global wave layers: WaveWatch III global model by the University of Hawaii with NOAA NCEP, served by PacIOOS. Storms: NOAA GFS model (NOMADS); tropical storms: NOAA National Hurricane Center. Windy map: Windy.com free embed.</li>
       <li>Forecasts and suggestions are model estimates. Check the beach.</li></ul>`)}
